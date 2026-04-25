@@ -154,13 +154,14 @@ def apply_rope(x: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
 
     Args:
         x         -- tensor of shape (B, T, H, head_dim); head_dim must be even
-        freqs_cis -- precomputed complex frequencies of shape (T, head_dim//2),
-                     already sliced to exactly the positions being processed
-                     (caller is responsible for correct start_pos offset)
+        freqs_cis -- precomputed complex frequencies of shape (>=T, head_dim//2),
+                     optionally a full max-length table. The active prefix is
+                     used for the current sequence length.
 
     Returns:
         Rotated tensor of the same shape and dtype as x
     """
+    freqs_cis = freqs_cis[: x.shape[1]]
     xc = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
     return (
         torch.view_as_real(xc * freqs_cis.unsqueeze(0).unsqueeze(2))
@@ -721,8 +722,10 @@ class LTIInjection(nn.Module):
         """
         # Compute in log space to avoid 0 * inf = NaN when log_dt → -∞, log_A → +∞.
         # dt * A_c = -exp(log_dt) * exp(log_A) = -exp(log_dt + log_A)
-        # Clamp keeps the product finite in float32 for any gradient step size.
-        return torch.exp(-torch.exp((self.log_dt + self.log_A).clamp(-20, 20)))
+        # Clamp keeps the product finite in float32 for any gradient step size,
+        # and the final clamp prevents roundoff from producing exactly 1.0.
+        A = torch.exp(-torch.exp((self.log_dt + self.log_A).clamp(-20, 20)))
+        return A.clamp(max=1.0 - 1e-6)
 
     def forward(
         self, h: torch.Tensor, e: torch.Tensor, transformer_out: torch.Tensor
